@@ -6,6 +6,7 @@
 import { getIcon } from './icons.js';
 import { getCurrentModelBrand } from './modelBrands.js';
 import { appState } from './state.js';
+import { escapeHtml, safeHttpUrl } from './sanitize.js';
 import {
   groupTypes, interestOptions, transportOptions,
   durationOptions, cityOptions, userProfiles, smartLinkRules
@@ -239,7 +240,7 @@ export function renderInspirationPanel() {
           </div>
           ${!isLoading ? `<span class="inspiration-panel__header-temp numeric">${w.temp}°</span>` : ''}
         </div>
-        <div class="inspiration-panel__header-location">${getIcon('map-pin', 12)} ${locationLabel}</div>
+        <div class="inspiration-panel__header-location">${getIcon('map-pin', 12)} ${escapeHtml(locationLabel)}</div>
       </div>
 
       <!-- 今日适宜活动 -->
@@ -1345,11 +1346,11 @@ function renderRealPOICard(poi, index) {
         </div>
         ` : ''}
         <div class="result-card__footer">
-          <a class="result-card__cta" href="${escapeHtml((navUrl && /^https?:\/\//i.test(navUrl)) ? navUrl : '#')}" target="_blank" rel="noopener" style="text-decoration:none;color:var(--color-primary)">
+          <a class="result-card__cta" href="${escapeHtml(safeHttpUrl(navUrl))}" target="_blank" rel="noopener" style="text-decoration:none;color:var(--color-primary)">
             导航前往
             ${getIcon('arrow-right', 16)}
           </a>
-          ${poi.website ? `<a class="result-card__cta" href="${poi.website}" target="_blank" rel="noopener" style="text-decoration:none;color:var(--color-text-muted);font-size:var(--text-tiny)">${getIcon('external', 14)} 官网</a>` : ''}
+          ${poi.website ? `<a class="result-card__cta" href="${escapeHtml(safeHttpUrl(poi.website))}" target="_blank" rel="noopener" style="text-decoration:none;color:var(--color-text-muted);font-size:var(--text-tiny)">${getIcon('external', 14)} 官网</a>` : ''}
         </div>
       </div>
     </article>
@@ -1841,7 +1842,7 @@ function renderAgentPOICard(poi, index) {
         </div>
         ` : ''}
         <div class="result-card__footer">
-          <a class="result-card__cta" href="${escapeHtml((navUrl && /^https?:\/\//i.test(navUrl)) ? navUrl : '#')}" target="_blank" rel="noopener" style="text-decoration:none;color:var(--color-primary)">
+          <a class="result-card__cta" href="${escapeHtml(safeHttpUrl(navUrl))}" target="_blank" rel="noopener" style="text-decoration:none;color:var(--color-primary)">
             导航前往
             ${getIcon('arrow-right', 16)}
           </a>
@@ -1878,9 +1879,3 @@ function renderResourceSection(icon, title, items) {
   `;
 }
 
-function escapeHtml(str) {
-  if (str == null) return '';
-  return String(str).replace(/[&<>"']/g, c => ({
-    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
-  }[c]));
-}

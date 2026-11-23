@@ -5,6 +5,7 @@
 // ============================================
 
 import { getWeatherConfig } from '../modules/settings.js';
+import { fetchWithTimeout } from './http.js';
 
 // 城市到 wttr.in 查询名的映射（英文名更稳定）
 const cityQueryMap = {
@@ -118,9 +119,9 @@ export async function fetchWeather(city) {
 async function fetchWeatherByWttr(city) {
   const query = cityQueryMap[city] || city;
   const url = `https://wttr.in/${encodeURIComponent(query)}?format=j1`;
-  const response = await fetch(url, {
+  const response = await fetchWithTimeout(url, {
     headers: { 'Accept': 'application/json' }
-  });
+  }, 10000, 'wttr.in天气');
   if (!response.ok) {
     throw new Error(`wttr.in 返回 ${response.status}`);
   }
@@ -259,9 +260,9 @@ export async function fetchWeatherByCoords(lat, lng) {
  */
 async function fetchWeatherByCoordsWttr(lat, lng) {
   const url = `https://wttr.in/${lat},${lng}?format=j1`;
-  const response = await fetch(url, {
+  const response = await fetchWithTimeout(url, {
     headers: { 'Accept': 'application/json' }
-  });
+  }, 10000, 'wttr.in天气');
   if (!response.ok) throw new Error(`wttr.in 返回 ${response.status}`);
   const data = await response.json();
 
@@ -281,7 +282,7 @@ async function fetchWeatherByCoordsWttr(lat, lng) {
 async function fetchWeatherByAmap(city, apiKey) {
   // 1. 城市名 → adcode
   const geoUrl = `https://restapi.amap.com/v3/geocode/geo?address=${encodeURIComponent(city)}&key=${apiKey}`;
-  const geoResp = await fetch(geoUrl);
+  const geoResp = await fetchWithTimeout(geoUrl, {}, 8000, '高德地理编码');
   if (!geoResp.ok) throw new Error(`高德地理编码返回 ${geoResp.status}`);
   const geoData = await geoResp.json();
   if (geoData.status !== '1' || !geoData.geocodes || geoData.geocodes.length === 0) {
@@ -291,7 +292,7 @@ async function fetchWeatherByAmap(city, apiKey) {
 
   // 2. 查询天气（extensions=base 实况）
   const weatherUrl = `https://restapi.amap.com/v3/weather/weatherInfo?city=${adcode}&key=${apiKey}&extensions=base&output=JSON`;
-  const resp = await fetch(weatherUrl);
+  const resp = await fetchWithTimeout(weatherUrl, {}, 8000, '高德天气');
   if (!resp.ok) throw new Error(`高德天气返回 ${resp.status}`);
   const data = await resp.json();
   if (data.status !== '1' || !data.lives || data.lives.length === 0) {
@@ -304,7 +305,7 @@ async function fetchWeatherByAmap(city, apiKey) {
 async function fetchWeatherByAmapCoords(lat, lng, apiKey) {
   // 高德天气只能按 adcode 查询，先用逆地理编码拿 adcode
   const regeoUrl = `https://restapi.amap.com/v3/geocode/regeo?location=${lng},${lat}&key=${apiKey}&extensions=base`;
-  const resp = await fetch(regeoUrl);
+  const resp = await fetchWithTimeout(regeoUrl, {}, 8000, '高德逆地理');
   if (!resp.ok) throw new Error(`高德逆地理返回 ${resp.status}`);
   const data = await resp.json();
   if (data.status !== '1' || !data.regeocode) {
@@ -314,7 +315,7 @@ async function fetchWeatherByAmapCoords(lat, lng, apiKey) {
   const city = data.regeocode.addressComponent.city || data.regeocode.addressComponent.province || '当前位置';
   // 拿到 adcode 后再查天气
   const weatherUrl = `https://restapi.amap.com/v3/weather/weatherInfo?city=${adcode}&key=${apiKey}&extensions=base`;
-  const wResp = await fetch(weatherUrl);
+  const wResp = await fetchWithTimeout(weatherUrl, {}, 8000, '高德天气');
   if (!wResp.ok) throw new Error(`高德天气返回 ${wResp.status}`);
   const wData = await wResp.json();
   if (wData.status !== '1' || !wData.lives || wData.lives.length === 0) {
@@ -376,7 +377,7 @@ function parseAmapWindLevel(windpower) {
 async function fetchWeatherByQWeather(city, apiKey) {
   // 1. 城市 → locationId（Geo API）
   const geoUrl = `https://geoapi.qweather.com/v2/city/lookup?location=${encodeURIComponent(city)}&key=${apiKey}`;
-  const geoResp = await fetch(geoUrl);
+  const geoResp = await fetchWithTimeout(geoUrl, {}, 8000, '和风Geo');
   if (!geoResp.ok) throw new Error(`和风Geo返回 ${geoResp.status}`);
   const geoData = await geoResp.json();
   if (geoData.code !== '200' || !geoData.location || geoData.location.length === 0) {
@@ -387,7 +388,7 @@ async function fetchWeatherByQWeather(city, apiKey) {
 
   // 2. 实况天气
   const url = `https://devapi.qweather.com/v7/weather/now?location=${locationId}&key=${apiKey}`;
-  const resp = await fetch(url);
+  const resp = await fetchWithTimeout(url, {}, 8000, '和风天气');
   if (!resp.ok) throw new Error(`和风天气返回 ${resp.status}`);
   const data = await resp.json();
   if (data.code !== '200' || !data.now) {
@@ -398,7 +399,7 @@ async function fetchWeatherByQWeather(city, apiKey) {
 
 async function fetchWeatherByQWeatherCoords(lat, lng, apiKey) {
   const url = `https://devapi.qweather.com/v7/weather/now?location=${lng},${lat}&key=${apiKey}`;
-  const resp = await fetch(url);
+  const resp = await fetchWithTimeout(url, {}, 8000, '和风天气');
   if (!resp.ok) throw new Error(`和风天气返回 ${resp.status}`);
   const data = await resp.json();
   if (data.code !== '200' || !data.now) {
@@ -450,7 +451,7 @@ function mapQWeatherIcon(icon) {
 // 文档：https://openweathermap.org/current
 async function fetchWeatherByOpenWeather(city, apiKey) {
   const url = `https://api.openweathermap.org/data/2.5/weather?q=${encodeURIComponent(city)}&appid=${apiKey}&units=metric&lang=zh_cn`;
-  const resp = await fetch(url);
+  const resp = await fetchWithTimeout(url, {}, 8000, 'OpenWeatherMap');
   if (!resp.ok) throw new Error(`OpenWeatherMap 返回 ${resp.status}`);
   const data = await resp.json();
   if (data.cod !== 200) throw new Error(data.message || 'OpenWeatherMap 无数据');
@@ -459,7 +460,7 @@ async function fetchWeatherByOpenWeather(city, apiKey) {
 
 async function fetchWeatherByOpenWeatherCoords(lat, lng, apiKey) {
   const url = `https://api.openweathermap.org/data/2.5/weather?lat=${lat}&lon=${lng}&appid=${apiKey}&units=metric&lang=zh_cn`;
-  const resp = await fetch(url);
+  const resp = await fetchWithTimeout(url, {}, 8000, 'OpenWeatherMap');
   if (!resp.ok) throw new Error(`OpenWeatherMap 返回 ${resp.status}`);
   const data = await resp.json();
   if (data.cod !== 200) throw new Error(data.message || 'OpenWeatherMap 无数据');

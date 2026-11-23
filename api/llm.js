@@ -55,6 +55,7 @@ export default async function handler(req, res) {
     }
 
     const response = await fetch(`${SILICONFLOW_BASE_URL}/chat/completions`, {
+      signal: AbortSignal.timeout(60000),
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',

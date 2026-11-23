@@ -66,6 +66,11 @@ class CustomHandler(http.server.SimpleHTTPRequestHandler):
             # 强制不缓存 JS/CSS 文件，总是返回最新内容
             self.send_response(200)
             filepath = os.path.join(DIRECTORY, parsed.path.lstrip('/').replace('/', os.sep))
+            # 防目录穿越：规范化后必须仍在站点目录内（curl --path-as-is 可传 ../）
+            real_root = os.path.realpath(DIRECTORY)
+            if not os.path.realpath(filepath).startswith(real_root + os.sep):
+                self.send_error(403, 'Forbidden')
+                return
             try:
                 with open(filepath, 'rb') as f:
                     content = f.read()
@@ -407,7 +412,7 @@ class ThreadedHTTPServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
 
 if __name__ == '__main__':
     os.chdir(DIRECTORY)
-    with ThreadedHTTPServer(("", PORT), CustomHandler) as httpd:
+    with ThreadedHTTPServer(("127.0.0.1", PORT), CustomHandler) as httpd:
         print(f'', flush=True)
         print(f'  ========================================', flush=True)
         print(f'  一会去哪儿 - 本地服务器', flush=True)

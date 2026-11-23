@@ -7,6 +7,7 @@
 import { getSettings } from '../modules/settings.js';
 import { getToolDefinitions, executeTool } from './agentTools.js';
 import { enrichPOIsWithImages } from './mapService.js';
+import { fetchWithTimeout, withTimeout } from './http.js';
 
 /**
  * 将图片列表构建为 OpenAI Vision 兼容的多模态 content
@@ -296,16 +297,16 @@ export async function chatRaw(messages, options = {}) {
       const fallbackBody = { ...body };
       delete fallbackBody.stream;
       const fbResp = await (llmConfig.apiKey
-        ? fetch(`${llmConfig.baseUrl.replace(/\/$/, '')}/chat/completions`, {
+        ? fetchWithTimeout(`${llmConfig.baseUrl.replace(/\/$/, '')}/chat/completions`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${llmConfig.apiKey}` },
             body: JSON.stringify(fallbackBody)
-          })
-        : fetch('/api/llm', {
+          }, 60000, '大模型降级请求')
+        : fetchWithTimeout('/api/llm', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(fallbackBody)
-          }));
+          }, 60000, '大模型降级请求'));
       if (fbResp.ok) {
         const fbData = await fbResp.json();
         if (fbData.choices?.[0]?.message?.content) {
@@ -321,23 +322,23 @@ export async function chatRaw(messages, options = {}) {
   // ---- 流式：读取 SSE，累积 content 与 tool_calls，逐字回调 ----
   if (wantStream && response.body && typeof response.body.getReader === 'function') {
     try {
-      return await readStream(response.body, options.onStream);
+      return await readStream(response.body, options.onStream, controller, 30000);
     } catch (e) {
       console.warn('[chatRaw] 流式读取失败，降级到非流式:', e.message);
       // 降级：重新发起非流式请求
       const fallbackBody = { ...body };
       delete fallbackBody.stream;
       const fallbackResp = await (llmConfig.apiKey
-        ? fetch(`${llmConfig.baseUrl.replace(/\/$/, '')}/chat/completions`, {
+        ? fetchWithTimeout(`${llmConfig.baseUrl.replace(/\/$/, '')}/chat/completions`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${llmConfig.apiKey}` },
             body: JSON.stringify(fallbackBody)
-          })
-        : fetch('/api/llm', {
+          }, 60000, '大模型降级请求')
+        : fetchWithTimeout('/api/llm', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(fallbackBody)
-          }));
+          }, 60000, '大模型降级请求'));
       if (!fallbackResp.ok) throw new Error(`大模型API降级请求失败 (${fallbackResp.status})`);
       const fallbackData = await fallbackResp.json();
       if (fallbackData.choices?.[0]?.message?.content) {
@@ -363,15 +364,26 @@ export async function chatRaw(messages, options = {}) {
  * @param {Function} onStream - (delta, fullContent) => void
  * @returns {Promise<Object>} 累积后的 message 对象
  */
-async function readStream(stream, onStream) {
+async function readStream(stream, onStream, controller = null, idleMs = 30000) {
   const reader = stream.getReader();
   const decoder = new TextDecoder();
   let buffer = '';
   let content = '';
   const toolCallMap = {}; // index -> {id, function:{name, arguments}}
 
+  // 空闲超时：idleMs 内没有任何新数据则中止连接，防止 SSE 半途挂起导致 Agent 永久卡死
+  let idleTimer = null;
+  const armIdleTimer = () => {
+    if (!controller || !(idleMs > 0)) return;
+    if (idleTimer) clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => controller.abort(), idleMs);
+  };
+  armIdleTimer();
+
+  try {
   while (true) {
     const { done, value } = await reader.read();
+    armIdleTimer(); // 收到任何数据即重置空闲计时
     if (done) break;
     buffer += decoder.decode(value, { stream: true });
 
@@ -404,6 +416,10 @@ async function readStream(stream, onStream) {
         }
       } catch {} // 忽略不完整的 JSON 行
     }
+  }
+  } finally {
+    if (idleTimer) clearTimeout(idleTimer);
+    try { reader.releaseLock(); } catch {}
   }
 
   const toolCalls = Object.keys(toolCallMap).sort((a, b) => Number(a) - Number(b)).map(k => toolCallMap[k]);
@@ -503,14 +519,17 @@ export async function runAgent(userInput, context = {}, onStep = null) {
     messages.push(assistantMessage);
 
     // 执行同一轮的全部工具。协议要求先补齐所有 tool 响应，之后才能追加 user 视觉消息。
+    // 并行发起 + 单工具 30 秒超时：互不依赖的工具不再串行等待，任一工具挂起也不再拖死整轮。
     const pendingVisionImages = [];
-    for (const tc of assistantMessage.tool_calls) {
+    const TOOL_TIMEOUT_MS = 30000;
+    const executed = await Promise.all(assistantMessage.tool_calls.map(async (tc) => {
       const toolName = tc.function.name;
       let toolArgs = {};
       try {
         toolArgs = JSON.parse(tc.function.arguments || '{}');
       } catch (e) {
         console.warn(`[Agent] 工具参数解析失败: ${tc.function.arguments}`, e);
+        return { tc, toolName, toolArgs, error: `工具参数解析失败: ${tc.function.arguments}` };
       }
 
       report({
@@ -521,37 +540,48 @@ export async function runAgent(userInput, context = {}, onStep = null) {
       });
 
       try {
-        const result = await executeTool(toolName, toolArgs);
-        toolCalls.push({ name: toolName, args: toolArgs, result });
-        report({
-          type: 'tool_result',
-          toolName,
-          result,
-          content: result.summary || `工具 ${toolName} 执行完成`
-        });
-
-        // 工具结果中可能包含敏感字段（如 images），序列化时剔除以节省 token
-        const { images: _omitImages, ...resultForModel } = result;
-        messages.push({
-          role: 'tool',
-          tool_call_id: tc.id,
-          content: JSON.stringify(resultForModel)
-        });
-
-        // 视觉图片暂存；必须等本轮全部 tool_call 都有对应 tool message 后再发送。
-        if (visionEnabled && Array.isArray(result.images) && result.images.length > 0) {
-          pendingVisionImages.push(...result.images);
-        }
+        const result = await withTimeout(executeTool(toolName, toolArgs), TOOL_TIMEOUT_MS, `工具 ${toolName}`);
+        return { tc, toolName, toolArgs, result };
       } catch (err) {
-        const errMsg = `工具 ${toolName} 执行失败: ${err.message}`;
+        return { tc, toolName, toolArgs, error: err.message };
+      }
+    }));
+
+    // 结果按原始调用顺序回填（OpenAI 协议按 tool_call_id 对应，顺序错乱部分供应商会报错）
+    for (const item of executed) {
+      const { tc, toolName, toolArgs } = item;
+      if (item.error != null) {
+        const errMsg = `工具 ${toolName} 执行失败: ${item.error}`;
         console.error('[Agent]', errMsg);
-        toolCalls.push({ name: toolName, args: toolArgs, error: err.message });
-        report({ type: 'tool_result', toolName, error: err.message, content: errMsg });
+        toolCalls.push({ name: toolName, args: toolArgs, error: item.error });
+        report({ type: 'tool_result', toolName, error: item.error, content: errMsg });
         messages.push({
           role: 'tool',
           tool_call_id: tc.id,
-          content: JSON.stringify({ error: err.message })
+          content: JSON.stringify({ error: item.error })
         });
+        continue;
+      }
+      const result = item.result;
+      toolCalls.push({ name: toolName, args: toolArgs, result });
+      report({
+        type: 'tool_result',
+        toolName,
+        result,
+        content: result.summary || `工具 ${toolName} 执行完成`
+      });
+
+      // 工具结果中可能包含敏感字段（如 images），序列化时剔除以节省 token
+      const { images: _omitImages, ...resultForModel } = result;
+      messages.push({
+        role: 'tool',
+        tool_call_id: tc.id,
+        content: JSON.stringify(resultForModel)
+      });
+
+      // 视觉图片暂存；必须等本轮全部 tool_call 都有对应 tool message 后再发送。
+      if (visionEnabled && Array.isArray(result.images) && result.images.length > 0) {
+        pendingVisionImages.push(...result.images);
       }
     }
 
@@ -889,7 +919,7 @@ function buildItinerary(recs, days) {
 /**
  * 解析 Agent 返回的攻略 JSON
  */
-function parseAgentPlan(rawContent, toolCalls, context) {
+export function parseAgentPlan(rawContent, toolCalls, context) {
   let parsed = null;
   const content = rawContent || '';
 
@@ -962,7 +992,7 @@ function parseAgentPlan(rawContent, toolCalls, context) {
 /**
  * 降级方案：从工具调用结果构建攻略（当 LLM 输出无法解析时）
  */
-function buildFallbackPlan(toolCalls, context) {
+export function buildFallbackPlan(toolCalls, context) {
   const recommendations = [];
   const tickets = [];
   const hotels = [];

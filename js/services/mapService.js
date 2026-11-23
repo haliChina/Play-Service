@@ -6,6 +6,7 @@
 
 import { getSettings } from '../modules/settings.js';
 import { cityCoordinates } from '../data/userProfile.js';
+import { fetchWithTimeout } from './http.js';
 
 // 高德地图 POI 类型编码映射
 const AMAP_TYPE_MAP = {
@@ -247,69 +248,92 @@ export async function searchNearby(lat, lng, keywords = '', types = [], radius =
 
 // ============================================
 // Nominatim 免费地理编码（无需Key）
+// 使用政策要求 ≤1 请求/秒：全局节流 + 30 分钟内存缓存 + 8 秒超时，避免被 403
 // ============================================
+const NOMINATIM_MIN_INTERVAL_MS = 1100;
+const NOMINATIM_CACHE_TTL_MS = 30 * 60 * 1000;
+const nominatimCache = new Map(); // cacheKey -> { at, value }
+let nominatimLastAt = 0;
+let nominatimChain = Promise.resolve();
+
+/**
+ * 带节流与缓存的 Nominatim 调用包装
+ * @param {string} cacheKey - 缓存键
+ * @param {Function} task - 实际请求（成功返回值会被缓存；抛错不缓存、不断链）
+ */
+async function nominatimThrottled(cacheKey, task) {
+  const hit = nominatimCache.get(cacheKey);
+  if (hit && Date.now() - hit.at < NOMINATIM_CACHE_TTL_MS) return hit.value;
+  const run = nominatimChain.then(async () => {
+    const wait = nominatimLastAt + NOMINATIM_MIN_INTERVAL_MS - Date.now();
+    if (wait > 0) await new Promise(r => setTimeout(r, wait));
+    nominatimLastAt = Date.now();
+    return task();
+  });
+  nominatimChain = run.then(() => {}, () => {});
+  const value = await run;
+  nominatimCache.set(cacheKey, { at: Date.now(), value });
+  return value;
+}
+
 async function nominatimGeocode(address, city) {
   const q = city ? `${address}, ${city}` : address;
   const url = `${NOMINATIM_URL}/search?format=json&q=${encodeURIComponent(q)}&limit=1&accept-language=zh-CN&countrycodes=cn`;
+  return nominatimThrottled(`geo:${q}`, async () => {
+    const response = await fetchWithTimeout(url, {
+      headers: { 'Accept': 'application/json' }
+    }, 8000, 'Nominatim地理编码');
+    if (!response.ok) throw new Error(`Nominatim请求失败: ${response.status}`);
+    const data = await response.json();
 
-  // 8秒超时，避免长时间等待
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 8000);
+    if (!data || data.length === 0) {
+      throw new Error(`地址"${address}"未找到`);
+    }
 
-  const response = await fetch(url, {
-    headers: { 'Accept': 'application/json' },
-    signal: controller.signal
+    const result = data[0];
+    const addr = result.address || {};
+    return {
+      lat: parseFloat(result.lat),
+      lng: parseFloat(result.lon),
+      formattedAddress: result.display_name || address,
+      province: addr.state || addr.province || '',
+      city: addr.city || addr.town || addr.county || addr.municipality || city || '',
+      district: addr.suburb || addr.district || addr.city_district || addr.county || '',
+      level: result.type || '',
+      isRealData: true,
+      source: 'OpenStreetMap'
+    };
   });
-  clearTimeout(timeoutId);
-  if (!response.ok) throw new Error(`Nominatim请求失败: ${response.status}`);
-  const data = await response.json();
-
-  if (!data || data.length === 0) {
-    throw new Error(`地址"${address}"未找到`);
-  }
-
-  const result = data[0];
-  const addr = result.address || {};
-  return {
-    lat: parseFloat(result.lat),
-    lng: parseFloat(result.lon),
-    formattedAddress: result.display_name || address,
-    province: addr.state || addr.province || '',
-    city: addr.city || addr.town || addr.county || addr.municipality || city || '',
-    district: addr.suburb || addr.district || addr.city_district || addr.county || '',
-    level: result.type || '',
-    isRealData: true,
-    source: 'OpenStreetMap'
-  };
 }
 
 // ============================================
 // Nominatim 免费逆地理编码（无需Key）
 // ============================================
-async function nominatimReverseGeocode(lat, lng) {
+export async function nominatimReverseGeocode(lat, lng) {
   const url = `${NOMINATIM_URL}/reverse?format=json&lat=${lat}&lon=${lng}&zoom=18&addressdetails=1&accept-language=zh-CN`;
+  return nominatimThrottled(`rev:${lat.toFixed(5)},${lng.toFixed(5)}`, async () => {
+    const response = await fetchWithTimeout(url, {
+      headers: { 'Accept': 'application/json' }
+    }, 8000, 'Nominatim逆地理编码');
+    if (!response.ok) throw new Error(`Nominatim逆地理编码失败: ${response.status}`);
+    const data = await response.json();
 
-  const response = await fetch(url, {
-    headers: { 'Accept': 'application/json' }
+    const addr = data.address || {};
+    return {
+      formattedAddress: data.display_name || `${lat.toFixed(4)}, ${lng.toFixed(4)}`,
+      province: addr.state || '',
+      city: addr.city || addr.town || addr.county || '',
+      district: addr.suburb || addr.district || '',
+      street: addr.road || '',
+      streetNumber: addr.house_number || '',
+      township: addr.town || '',
+      adcode: '',
+      citycode: '',
+      pois: [],
+      isRealData: true,
+      source: 'OpenStreetMap'
+    };
   });
-  if (!response.ok) throw new Error(`Nominatim逆地理编码失败: ${response.status}`);
-  const data = await response.json();
-
-  const addr = data.address || {};
-  return {
-    formattedAddress: data.display_name || `${lat.toFixed(4)}, ${lng.toFixed(4)}`,
-    province: addr.state || '',
-    city: addr.city || addr.town || addr.county || '',
-    district: addr.suburb || addr.district || '',
-    street: addr.road || '',
-    streetNumber: addr.house_number || '',
-    township: addr.town || '',
-    adcode: '',
-    citycode: '',
-    pois: [],
-    isRealData: true,
-    source: 'OpenStreetMap'
-  };
 }
 
 // ============================================
@@ -769,7 +793,7 @@ async function getCityCenter(city) {
 async function amapGeocode(address, city, apiKey) {
   let url = `https://restapi.amap.com/v3/geocode/geo?address=${encodeURIComponent(address)}&key=${apiKey}&output=JSON`;
   if (city) url += `&city=${encodeURIComponent(city)}`;
-  const response = await fetch(url);
+  const response = await fetchWithTimeout(url, {}, 8000, '高德地理编码');
   if (!response.ok) throw new Error(`高德地理编码失败: ${response.status}`);
   const data = await response.json();
   if (data.status !== '1' || !data.geocodes?.length) throw new Error(`地址解析失败: ${data.info}`);
@@ -780,7 +804,7 @@ async function amapGeocode(address, city, apiKey) {
 
 async function amapReverseGeocode(lat, lng, apiKey) {
   const url = `https://restapi.amap.com/v3/geocode/regeo?location=${lng},${lat}&key=${apiKey}&extensions=all&radius=1000&output=JSON`;
-  const response = await fetch(url);
+  const response = await fetchWithTimeout(url, {}, 8000, '高德逆地理编码');
   if (!response.ok) throw new Error(`高德逆地理编码失败: ${response.status}`);
   const data = await response.json();
   if (data.status !== '1') throw new Error(`逆地理编码失败: ${data.info}`);
@@ -802,7 +826,7 @@ async function amapSearchPOIs(keywords, city, types, page, apiKey) {
     const codes = types.map(t => AMAP_TYPE_MAP[t] || t).filter(Boolean).join('|');
     if (codes) url += `&types=${codes}`;
   }
-  const response = await fetch(url);
+  const response = await fetchWithTimeout(url, {}, 8000, '高德POI搜索');
   if (!response.ok) throw new Error(`高德POI搜索失败: ${response.status}`);
   const data = await response.json();
   if (data.status !== '1') throw new Error(`POI搜索失败: ${data.info}`);
@@ -816,7 +840,7 @@ async function amapSearchNearby(lat, lng, keywords, types, radius, apiKey) {
     const codes = types.map(t => AMAP_TYPE_MAP[t] || t).filter(Boolean).join('|');
     if (codes) url += `&types=${codes}`;
   }
-  const response = await fetch(url);
+  const response = await fetchWithTimeout(url, {}, 8000, '高德周边搜索');
   if (!response.ok) throw new Error(`高德周边搜索失败: ${response.status}`);
   const data = await response.json();
   if (data.status !== '1') throw new Error(`周边搜索失败: ${data.info}`);
@@ -844,7 +868,7 @@ function parseAmapPOI(poi) {
 async function baiduGeocode(address, city, apiKey) {
   let url = `https://api.map.baidu.com/geocoding/v3/?address=${encodeURIComponent(address)}&ak=${apiKey}&output=json`;
   if (city) url += `&city=${encodeURIComponent(city)}`;
-  const response = await fetch(url);
+  const response = await fetchWithTimeout(url, {}, 8000, '百度地理编码');
   if (!response.ok) throw new Error(`百度地理编码失败: ${response.status}`);
   const data = await response.json();
   if (data.status !== 0) throw new Error(`地址解析失败: ${data.message}`);
@@ -854,7 +878,7 @@ async function baiduGeocode(address, city, apiKey) {
 
 async function baiduReverseGeocode(lat, lng, apiKey) {
   const url = `https://api.map.baidu.com/reverse_geocoding/v3/?location=${lat},${lng}&ak=${apiKey}&output=json&extensions_poi=1&radius=1000`;
-  const response = await fetch(url);
+  const response = await fetchWithTimeout(url, {}, 8000, '百度逆地理编码');
   if (!response.ok) throw new Error(`百度逆地理编码失败: ${response.status}`);
   const data = await response.json();
   if (data.status !== 0) throw new Error(`逆地理编码失败: ${data.message}`);
@@ -872,7 +896,7 @@ async function baiduReverseGeocode(lat, lng, apiKey) {
 async function baiduSearchPOIs(keywords, city, types, page, apiKey) {
   let url = `https://api.map.baidu.com/place/v2/search?query=${encodeURIComponent(keywords)}&ak=${apiKey}&output=json&page_size=20&page_num=${page - 1}&scope=2`;
   if (city) url += `&region=${encodeURIComponent(city)}`;
-  const response = await fetch(url);
+  const response = await fetchWithTimeout(url, {}, 8000, '百度POI搜索');
   if (!response.ok) throw new Error(`百度POI搜索失败: ${response.status}`);
   const data = await response.json();
   if (data.status !== 0) throw new Error(`POI搜索失败: ${data.message}`);
@@ -881,7 +905,7 @@ async function baiduSearchPOIs(keywords, city, types, page, apiKey) {
 
 async function baiduSearchNearby(lat, lng, keywords, types, radius, apiKey) {
   let url = `https://api.map.baidu.com/place/v2/search?query=${encodeURIComponent(keywords || '景点')}&location=${lat},${lng}&radius=${radius}&ak=${apiKey}&output=json&page_size=20&scope=2&radius_limit=true`;
-  const response = await fetch(url);
+  const response = await fetchWithTimeout(url, {}, 8000, '百度周边搜索');
   if (!response.ok) throw new Error(`百度周边搜索失败: ${response.status}`);
   const data = await response.json();
   if (data.status !== 0) throw new Error(`周边搜索失败: ${data.message}`);

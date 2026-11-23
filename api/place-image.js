@@ -134,6 +134,7 @@ async function searchWikiImage(name, locationHint = '') {
     try {
       const url = `https://${wiki}.org/w/api.php?action=query&format=json&origin=*&generator=search&gsrsearch=${encodeURIComponent(query)}&gsrlimit=5&prop=pageimages|info&pithumbsize=600&piprop=thumbnail&inprop=url&redirects=1`;
       const response = await fetch(url, {
+        signal: AbortSignal.timeout(10000),
         headers: { 'User-Agent': 'yihui-qu-na-er/1.0 (tourism app)' },
       });
       if (!response.ok) continue;
@@ -172,6 +173,7 @@ async function search360Images(keyword, placeName = '', locationHint = '') {
   try {
     const url = `https://image.so.com/j?q=${encodeURIComponent(keyword)}&src=srp&pn=0&sn=30`;
     const response = await fetch(url, {
+      signal: AbortSignal.timeout(10000),
       headers: {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
         'Referer': 'https://image.so.com/',
@@ -251,6 +253,7 @@ async function searchBingImages(keyword) {
   try {
     const url = `https://cn.bing.com/images/async?q=${encodeURIComponent(keyword)}&first=1&count=10`;
     const response = await fetch(url, {
+      signal: AbortSignal.timeout(10000),
       headers: {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
         'Accept': 'text/html,application/xhtml+xml',

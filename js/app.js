@@ -27,6 +27,7 @@ import { parseUserNeeds, generateRecommendations, testLLMConnection, LLM_PRESETS
 import { runLocalAgent } from './services/localAgent.js';
 import { parseTravelIntent, buildIntentSummary } from './services/intentParser.js';
 import { getIcon } from './modules/icons.js';
+import { escapeHtml } from './modules/sanitize.js';
 
 // ── 初始化应用 ──
 function initApp() {
@@ -867,9 +868,9 @@ function bindSettingsModalEvents() {
       const result = await testLLMConnection();
       if (resultEl) {
         if (result.success) {
-          resultEl.innerHTML = `<span style="color:var(--color-accent)">✓ 连接成功：${result.message} (模型: ${result.model})</span>`;
+          resultEl.innerHTML = `<span style="color:var(--color-accent)">✓ 连接成功：${escapeHtml(result.message)} (模型: ${escapeHtml(result.model)})</span>`;
         } else {
-          resultEl.innerHTML = `<span style="color:var(--color-warn)">✗ 失败：${result.message}</span>`;
+          resultEl.innerHTML = `<span style="color:var(--color-warn)">✗ 失败：${escapeHtml(result.message)}</span>`;
         }
       }
       testBtn.disabled = false;

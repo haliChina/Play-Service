@@ -5,6 +5,8 @@
 // ============================================
 
 import { cityCoordinates } from '../data/userProfile.js';
+import { fetchWithTimeout } from './http.js';
+import { nominatimReverseGeocode as nominatimReverse } from './mapService.js';
 
 // Overpass API 端点（多个镜像，轮询使用）
 const OVERPASS_ENDPOINTS = [
@@ -70,11 +72,11 @@ export async function searchNearbyPOIs({ lat, lng, interests = [], radius = 5000
   // 轮询尝试多个端点
   for (const endpoint of OVERPASS_ENDPOINTS) {
     try {
-      const response = await fetch(endpoint, {
+      const response = await fetchWithTimeout(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: 'data=' + encodeURIComponent(query)
-      });
+      }, 25000, 'Overpass');
 
       if (!response.ok) {
         console.warn(`Overpass 端点 ${endpoint} 返回 ${response.status}`);
@@ -219,19 +221,15 @@ export async function searchPOIsByCity(city, interests = [], radius = 8000) {
  * @returns {Promise<Object>} 地址信息
  */
 export async function reverseGeocode(lat, lng) {
-  const url = `https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lng}&zoom=18&addressdetails=1&accept-language=zh-CN`;
+  // 复用 mapService 的 Nominatim 逆地理（已含节流/缓存/超时），消除重复实现
   try {
-    const response = await fetch(url, {
-      headers: { 'Accept': 'application/json' }
-    });
-    if (!response.ok) throw new Error(`反向地理编码返回 ${response.status}`);
-    const data = await response.json();
+    const loc = await nominatimReverse(lat, lng);
     return {
-      displayName: data.display_name || '',
-      city: data.address?.city || data.address?.town || data.address?.county || '',
-      district: data.address?.suburb || data.address?.district || '',
-      street: data.address?.road || '',
-      houseNumber: data.address?.house_number || '',
+      displayName: loc.formattedAddress || '',
+      city: loc.city || '',
+      district: loc.district || '',
+      street: loc.street || '',
+      houseNumber: loc.streetNumber || '',
       isRealData: true,
       source: 'OpenStreetMap Nominatim'
     };

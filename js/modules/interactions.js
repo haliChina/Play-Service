@@ -10,6 +10,7 @@ import { userProfiles, smartLinkRules, cityData } from '../data/userProfile.js';
 import { adminDivisions, getProvinces, getCities, getDistricts, findLocation } from '../data/adminDivisions.js';
 import { weatherConditions } from '../data/weather.js';
 import { renderResults, renderDetailDrawer } from './renderer.js';
+import { escapeHtml } from './sanitize.js';
 
 // ── 粒子聚合动画 ──
 export class ParticleCompass {
@@ -922,7 +923,7 @@ export function initCityPicker() {
       const addressInput = document.getElementById('addressInput');
       if (addressInput) addressInput.value = loc.fullAddress;
       const addressHint = document.getElementById('addressHint');
-      if (addressHint) addressHint.innerHTML = `<span style="color:var(--color-accent)">✓ 已确认：${loc.fullAddress}</span>`;
+      if (addressHint) addressHint.innerHTML = `<span style="color:var(--color-accent)">✓ 已确认：${escapeHtml(loc.fullAddress)}</span>`;
 
       // 更新天气卡片（显示加载中状态）
       const cardEl = document.getElementById('weatherCardContent');

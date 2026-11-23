@@ -7,7 +7,7 @@
   "scripts": {
     "dev": "vercel dev --listen 8765",
     "start": "vercel dev --listen 8765",
-    "test": "node tests/agent-regression.test.mjs",
+    "test": "node tests/agent-regression.test.mjs && node tests/agent-plan.test.mjs",
     "deploy": "vercel --prod"
   },
   "engines": {
